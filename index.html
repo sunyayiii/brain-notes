@@ -731,6 +731,17 @@ async function gistSync(forceDirection) {
     var getResp = await fetch('https://api.github.com/gists/' + s.gistId, {
       headers: { 'Authorization': 'Bearer ' + s.ghToken, 'Accept': 'application/vnd.github+json' }
     });
+
+    // If Gist not found (deleted/wrong ID), auto-create a new one
+    if (getResp.status === 404) {
+      s.gistId = '';
+      saveSettingsData(s);
+      var gistIdEl = $('#settingGistId');
+      if (gistIdEl) gistIdEl.value = '';
+      showToast('Gist ID 无效，正在自动创建新的...');
+      return gistSync(forceDirection); // retry, will hit the "no gistId" branch
+    }
+
     if (!getResp.ok) throw new Error('读取 Gist 失败: ' + getResp.status);
     var gist = await getResp.json();
 
