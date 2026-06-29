@@ -637,10 +637,26 @@ function saveData(data) {
   localStorage.setItem('brain_data', JSON.stringify(data));
 }
 
+// Default API config (AI only, Token must be entered by user)
+var DEFAULTS = {
+  apiUrl: 'http://ai-api.jdcloud.com/anthropic',
+  apiKey: 'pk-6b579094-3c2f-4131-9587-6518d024e435',
+  model: 'Claude-Opus-4.6'
+};
+
 function getSettings() {
   try {
-    return JSON.parse(localStorage.getItem('brain_settings') || '{}');
-  } catch(e) { return {}; }
+    var saved = JSON.parse(localStorage.getItem('brain_settings') || '{}');
+    return {
+      ghToken: saved.ghToken || '',
+      gistId: saved.gistId || '',
+      apiUrl: saved.apiUrl || DEFAULTS.apiUrl,
+      apiKey: saved.apiKey || DEFAULTS.apiKey,
+      model: saved.model || DEFAULTS.model
+    };
+  } catch(e) {
+    return { ghToken: '', gistId: '', apiUrl: DEFAULTS.apiUrl, apiKey: DEFAULTS.apiKey, model: DEFAULTS.model };
+  }
 }
 
 function saveSettingsData(s) {
@@ -1591,12 +1607,19 @@ $('#settingsModal').addEventListener('click', function(e) { if (e.target === thi
 renderRecordsTab();
 renderedTabs.records = true;
 
-// Auto sync on load
+// Auto sync on load, or prompt setup
 var initSettings = getSettings();
 if (initSettings.ghToken) {
   gistSync();
 } else {
   updateSyncUI('offline');
+  // First time: auto-open settings after a short delay
+  if (!localStorage.getItem('brain_settings')) {
+    setTimeout(function() {
+      showToast('👋 首次使用，请先配置 GitHub Token 开启云同步', 4000);
+      setTimeout(openSettings, 1500);
+    }, 800);
+  }
 }
 
 })();
