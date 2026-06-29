@@ -402,6 +402,33 @@ select.form-input {
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
+/* Voice input */
+.voice-row { display: flex; gap: 8px; align-items: flex-end; }
+.voice-row > div { flex: 1; }
+.voice-btn {
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 2px solid var(--border); background: var(--card-bg);
+  color: var(--text-muted); font-size: 20px;
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  flex-shrink: 0; transition: all 0.3s;
+  -webkit-tap-highlight-color: transparent;
+  align-self: flex-end; margin-bottom: 1px;
+}
+.voice-btn:active { transform: scale(0.95); }
+.voice-btn.listening {
+  border-color: var(--danger); background: var(--danger-light);
+  color: var(--danger); animation: voicePulse 1.2s infinite;
+}
+.voice-btn.unsupported { opacity: 0.3; cursor: not-allowed; }
+@keyframes voicePulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.3); }
+  50% { box-shadow: 0 0 0 8px rgba(239,68,68,0); }
+}
+.voice-hint {
+  font-size: 11px; color: var(--danger); text-align: center;
+  margin-top: 4px; animation: fadeIn 0.3s;
+}
+
 /* Empty state */
 .empty-state { text-align: center; padding: 40px 20px; color: var(--text-muted); font-size: 14px; }
 
@@ -783,6 +810,109 @@ window.switchTab = function(tab) {
 };
 
 // ═══════════════════════════════════════════════
+//  Voice Recognition (Web Speech API)
+// ═══════════════════════════════════════════════
+
+var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+var speechSupported = !!SpeechRecognition;
+var recognition = null;
+var isListening = false;
+
+if (speechSupported) {
+  recognition = new SpeechRecognition();
+  recognition.lang = 'zh-CN';
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  var finalTranscript = '';
+  var existingContent = '';
+
+  recognition.onstart = function() {
+    isListening = true;
+    var btn = $('#voiceBtn');
+    if (btn) btn.classList.add('listening');
+    var hint = $('#voiceHint');
+    if (hint) { hint.style.display = 'block'; hint.textContent = '🔴 正在聆听... 点击麦克风停止'; }
+  };
+
+  recognition.onresult = function(e) {
+    var interim = '';
+    for (var i = e.resultIndex; i < e.results.length; i++) {
+      var transcript = e.results[i][0].transcript;
+      if (e.results[i].isFinal) {
+        finalTranscript += transcript;
+      } else {
+        interim += transcript;
+      }
+    }
+    var contentEl = $('#addContent');
+    if (contentEl) {
+      contentEl.value = existingContent + (existingContent && finalTranscript ? '\n' : '') + finalTranscript + (interim ? interim : '');
+      contentEl.style.height = 'auto';
+      contentEl.style.height = Math.max(80, contentEl.scrollHeight) + 'px';
+    }
+  };
+
+  recognition.onerror = function(e) {
+    console.error('Speech error:', e.error);
+    var hint = $('#voiceHint');
+    if (e.error === 'not-allowed') {
+      if (hint) { hint.style.display = 'block'; hint.textContent = '❌ 请允许麦克风权限后重试'; }
+    } else if (e.error === 'no-speech') {
+      if (hint) { hint.style.display = 'block'; hint.textContent = '🔇 未检测到语音，请再试'; }
+    } else if (e.error !== 'aborted') {
+      if (hint) { hint.style.display = 'block'; hint.textContent = '❌ 语音识别错误: ' + e.error; }
+    }
+    stopVoice();
+  };
+
+  recognition.onend = function() {
+    if (isListening) {
+      // Auto-restart if still in listening mode (browser may auto-stop)
+      try { recognition.start(); } catch(err) { stopVoice(); }
+    }
+  };
+}
+
+function stopVoice() {
+  isListening = false;
+  if (recognition) try { recognition.stop(); } catch(e) {}
+  var btn = $('#voiceBtn');
+  if (btn) btn.classList.remove('listening');
+  var hint = $('#voiceHint');
+  if (hint) {
+    if (hint.textContent.indexOf('正在聆听') >= 0) {
+      hint.style.display = 'none';
+    }
+    // Keep error/info messages visible for a bit
+    if (hint.style.display === 'block' && hint.textContent.indexOf('正在聆听') < 0) {
+      setTimeout(function() { hint.style.display = 'none'; }, 3000);
+    }
+  }
+}
+
+window.toggleVoice = function() {
+  if (!speechSupported) {
+    showToast('当前浏览器不支持语音识别，建议使用 Chrome');
+    return;
+  }
+  if (isListening) {
+    stopVoice();
+    showToast('语音输入已停止');
+  } else {
+    var contentEl = $('#addContent');
+    existingContent = contentEl ? contentEl.value : '';
+    finalTranscript = '';
+    try {
+      recognition.start();
+    } catch(e) {
+      showToast('启动语音识别失败: ' + e.message);
+    }
+  }
+};
+
+// ═══════════════════════════════════════════════
 //  Tab 1: Records
 // ═══════════════════════════════════════════════
 
@@ -802,8 +932,12 @@ function renderRecordsTab() {
   html += '<select class="form-input" id="addCat">';
   data.categories.forEach(function(c) { html += '<option value="' + esc(c) + '">' + esc(c) + '</option>'; });
   html += '</select></div></div>';
-  html += '<div class="form-row"><div style="flex:1;"><label class="form-label">内容</label>';
-  html += '<textarea class="form-input" id="addContent" rows="3" placeholder="记录你的想法..."></textarea></div></div>';
+  html += '<div class="form-row voice-row"><div style="flex:1;"><label class="form-label">内容</label>';
+  html += '<textarea class="form-input" id="addContent" rows="3" placeholder="记录你的想法...（支持语音输入）"></textarea>';
+  html += '<div class="voice-hint" id="voiceHint" style="display:none;"></div>';
+  html += '</div>';
+  html += '<button class="voice-btn' + (speechSupported ? '' : ' unsupported') + '" id="voiceBtn" onclick="toggleVoice()" title="' + (speechSupported ? '语音输入' : '浏览器不支持语音识别') + '">🎙️</button>';
+  html += '</div>';
   html += '<div class="form-row" style="justify-content:flex-end;gap:8px;">';
   html += '<button class="btn btn-ghost" onclick="openSettings()">⚙️ 设置</button>';
   html += '<button class="btn btn-primary" onclick="addRecord()">💡 记录</button>';
@@ -934,6 +1068,7 @@ window.toggleExpand = function(el) {
 };
 
 window.addRecord = function() {
+  if (isListening) stopVoice();
   var titleEl = $('#addTitle');
   var catEl = $('#addCat');
   var contentEl = $('#addContent');
