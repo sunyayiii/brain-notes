@@ -523,15 +523,16 @@ select.form-input {
 
     <div class="setting-group">
       <label>AI API Base URL</label>
-      <input type="url" id="settingApiUrl" placeholder="https://api.example.com">
+      <input type="url" id="settingApiUrl" placeholder="https://api.deepseek.com">
     </div>
     <div class="setting-group">
       <label>AI API Key</label>
-      <input type="password" id="settingApiKey" placeholder="sk-... 或 pk-...">
+      <input type="password" id="settingApiKey" placeholder="sk-...">
     </div>
     <div class="setting-group">
       <label>AI 模型</label>
-      <input type="text" id="settingModel" placeholder="claude-sonnet-4-20250514">
+      <input type="text" id="settingModel" placeholder="deepseek-v4-flash">
+      <div class="setting-hint">支持 DeepSeek / OpenAI / Anthropic 等兼容 API</div>
     </div>
 
     <div class="modal-actions">
@@ -639,9 +640,9 @@ function saveData(data) {
 
 // Default API config (AI only, Token must be entered by user)
 var DEFAULTS = {
-  apiUrl: 'http://ai-api.jdcloud.com/anthropic',
-  apiKey: 'pk-6b579094-3c2f-4131-9587-6518d024e435',
-  model: 'Claude-Opus-4.6'
+  apiUrl: 'https://api.deepseek.com',
+  apiKey: '',
+  model: 'deepseek-v4-flash'
 };
 
 function getSettings() {
@@ -1432,29 +1433,52 @@ async function callAI(recordContext, userMessage) {
     }
   });
 
-  var body = {
-    model: s.model || 'claude-sonnet-4-20250514',
-    max_tokens: 4096,
-    system: systemPrompt,
-    messages: apiMessages
-  };
+  // Detect API format: Anthropic vs OpenAI-compatible (DeepSeek, etc.)
+  var baseUrl = s.apiUrl.replace(/\/+$/, '');
+  var isAnthropic = baseUrl.indexOf('anthropic') >= 0 || baseUrl.indexOf('claude') >= 0;
 
-  var url = s.apiUrl.replace(/\/+$/, '') + '/v1/messages';
+  var url, headers, body;
+
+  if (isAnthropic) {
+    // Anthropic Messages API format
+    url = baseUrl + '/v1/messages';
+    headers = {
+      'Content-Type': 'application/json',
+      'x-api-key': s.apiKey,
+      'anthropic-version': '2023-06-01'
+    };
+    body = {
+      model: s.model || 'claude-sonnet-4-20250514',
+      max_tokens: 4096,
+      system: systemPrompt,
+      messages: apiMessages
+    };
+  } else {
+    // OpenAI-compatible format (DeepSeek, OpenAI, etc.)
+    url = baseUrl + '/chat/completions';
+    headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + s.apiKey
+    };
+    // system prompt goes into messages as role: "system"
+    var oaiMessages = [{ role: 'system', content: systemPrompt }].concat(apiMessages);
+    body = {
+      model: s.model || 'deepseek-v4-flash',
+      max_tokens: 4096,
+      messages: oaiMessages
+    };
+  }
 
   try {
     var resp = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': s.apiKey,
-        'anthropic-version': '2023-06-01'
-      },
+      headers: headers,
       body: JSON.stringify(body)
     });
 
     var ct = resp.headers.get('content-type') || '';
     if (ct.indexOf('event-stream') >= 0) {
-      await handleSSE(resp);
+      await handleSSE(resp, isAnthropic);
       return;
     }
 
@@ -1471,11 +1495,21 @@ async function callAI(recordContext, userMessage) {
 
     var data = await resp.json();
     var reply = '';
-    if (data.content && data.content.length > 0) {
-      data.content.forEach(function(block) {
-        if (block.type === 'text') reply += block.text;
-      });
+
+    if (isAnthropic) {
+      // Anthropic response: { content: [{ type: "text", text: "..." }] }
+      if (data.content && data.content.length > 0) {
+        data.content.forEach(function(block) {
+          if (block.type === 'text') reply += block.text;
+        });
+      }
+    } else {
+      // OpenAI response: { choices: [{ message: { content: "..." } }] }
+      if (data.choices && data.choices.length > 0 && data.choices[0].message) {
+        reply = data.choices[0].message.content || '';
+      }
     }
+
     if (!reply) reply = '(空回复)';
     aiHistory.push({ role: 'assistant', content: reply });
     saveAIHistory();
@@ -1492,7 +1526,7 @@ async function callAI(recordContext, userMessage) {
   }
 }
 
-async function handleSSE(resp) {
+async function handleSSE(resp, isAnthropic) {
   var reader = resp.body.getReader();
   var decoder = new TextDecoder();
   var buffer = '';
@@ -1517,8 +1551,20 @@ async function handleSSE(resp) {
         if (data === '[DONE]') return;
         try {
           var evt = JSON.parse(data);
-          if (evt.type === 'content_block_delta' && evt.delta && evt.delta.text) {
-            fullText += evt.delta.text;
+          var delta = '';
+          if (isAnthropic) {
+            // Anthropic SSE: { type: "content_block_delta", delta: { text: "..." } }
+            if (evt.type === 'content_block_delta' && evt.delta && evt.delta.text) {
+              delta = evt.delta.text;
+            }
+          } else {
+            // OpenAI SSE: { choices: [{ delta: { content: "..." } }] }
+            if (evt.choices && evt.choices[0] && evt.choices[0].delta && evt.choices[0].delta.content) {
+              delta = evt.choices[0].delta.content;
+            }
+          }
+          if (delta) {
+            fullText += delta;
             aiHistory[aiHistory.length - 1].content = fullText;
             renderAIMessages();
           }
